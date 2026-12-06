@@ -81,6 +81,28 @@ Battery care needs the installed package, not `build/keel`. It runs through
 `/usr/lib/keel/keel-helper`, a short script that accepts only `battery-care on|off`, and the
 system's own password prompt asks for it and says what it's for.
 
+## Custom reclaim actions
+
+If you have project-specific caches or build artifacts you regularly clear, you can add them to
+`~/.config/keel/actions.json`. Keel runs each `check` command asynchronously when Storage opens
+(expecting JSON with `reclaimable_bytes` / `reclaimed_bytes` / `bytes`, or a plain integer byte
+count) and asks for confirmation before running `run`. Commands are executed directly as argv
+arrays—never through a shell—and entries whose `cwd` doesn't exist are skipped.
+
+```json
+[
+  {
+    "label": "Project render cache",
+    "note": "Regenerable build/render artifacts",
+    "cwd": "~/Work/my-project",
+    "check": ["./scripts/gc", "--dry-run"],
+    "run": ["./scripts/gc", "--apply"]
+  }
+]
+```
+
+Without this file, the Reclaim section stays hidden.
+
 ## Check it
 
 ```sh
@@ -105,8 +127,8 @@ once the project has a GitHub remote.
 - `src/theme.*` follows the Omarchy theme. `src/hyprland.*` talks to Hyprland's socket directly.
 - `src/Main.qml` is the window. Its small parts: `Section` (one row of the page grid), `Lamp` (an
   on/off indicator and label), `Gauge` (a level with tick marks), `Fader` (a slider), `Trace` (a
-  two-minute line chart), `Figure` (a large number with its unit), `Scroller` (a page that scrolls
-  when the window is short) and `PlainText`.
+  two-minute line chart), `Treemap` (two-level monochrome disk map), `Figure` (a large number with
+  its unit), `Scroller` (a page that scrolls when the window is short) and `PlainText`.
 
 Why things are the way they are is in [DECISIONS.md](DECISIONS.md).
 
