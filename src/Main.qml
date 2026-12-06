@@ -1499,14 +1499,14 @@ Window {
                 }
             }
 
-            // Monochrome squarified treemap of the current folder, synced with the list below.
+            // Monochrome two-level squarified treemap of the current folder.
             Item {
                 visible: storage.entries.length > 0
                 width: parent.width
-                height: 168
+                height: 274
                 Treemap {
                     width: parent.width
-                    height: 152
+                    height: 260
                     entries: storage.entries
                     selectedIndex: win.storageIndex
                     onPicked: index => win.storageIndex = index

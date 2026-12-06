@@ -562,11 +562,23 @@ QVariantList Storage::entries() const {
     quint64 shown = 0;
     for (const storage::Node &child : node->children) {
         shown += child.bytes;
+        QVariantList sub;
+        if (child.directory && child.bytes > 0 && !child.children.isEmpty()) {
+            const int limit = qMin(10, int(child.children.size()));
+            for (int i = 0; i < limit; ++i) {
+                const storage::Node &gc = child.children[i];
+                sub.append(QVariantMap{{"name", gc.name},
+                                       {"size", vitals::bytesText(double(gc.bytes))},
+                                       {"fraction", double(gc.bytes) / double(child.bytes)},
+                                       {"directory", gc.directory}});
+            }
+        }
         list.append(QVariantMap{{"name", child.name},
                                 {"size", vitals::bytesText(double(child.bytes))},
                                 {"fraction", double(child.bytes) / double(node->bytes)},
                                 {"directory", child.directory},
-                                {"other", false}});
+                                {"other", false},
+                                {"children", sub}});
     }
     if (node->bytes > shown && !node->children.isEmpty())
         list.append(QVariantMap{{"name", "everything smaller"},
