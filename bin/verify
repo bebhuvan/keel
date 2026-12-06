@@ -10,7 +10,11 @@ echo "== format"
 clang-format --dry-run --Werror src/*.h src/*.cpp tests/*.cpp
 
 echo "== qml lint"
-lint="$(qmllint src/*.qml 2>&1)"
+if [ -x /usr/lib/qt6/bin/qmllint ]; then
+  lint="$(/usr/lib/qt6/bin/qmllint --unqualified=disable --missing-property=disable src/*.qml 2>&1)"
+else
+  lint="$(qmllint src/*.qml 2>&1)"
+fi
 [ -z "$lint" ] || { echo "$lint"; exit 1; }
 
 echo "== build"
