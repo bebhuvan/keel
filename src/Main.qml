@@ -1499,6 +1499,21 @@ Window {
                 }
             }
 
+            // Monochrome squarified treemap of the current folder, synced with the list below.
+            Item {
+                visible: storage.entries.length > 0
+                width: parent.width
+                height: 168
+                Treemap {
+                    width: parent.width
+                    height: 152
+                    entries: storage.entries
+                    selectedIndex: win.storageIndex
+                    onPicked: index => win.storageIndex = index
+                    onEntered: index => win.enterFolder(index)
+                }
+            }
+
             // Folders run the full width, their size in the label column.
             Rectangle { width: parent.width; height: 1; color: theme.line }
             Column {

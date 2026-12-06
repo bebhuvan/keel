@@ -8,6 +8,7 @@
         <file alias="Gauge.qml">Gauge.qml</file>
         <file alias="Fader.qml">Fader.qml</file>
         <file alias="Trace.qml">Trace.qml</file>
+        <file alias="Treemap.qml">Treemap.qml</file>
         <file alias="Scroller.qml">Scroller.qml</file>
     </qresource>
 </RCC>

@@ -48,11 +48,14 @@ Item {
             if (w <= 0 || h <= 0)
                 return
 
+            const axisPad = trace.showScale && trace.grid ? 36 : 0
+            const plotW = Math.max(10, w - axisPad)
+
             g.fillStyle = theme.line
             for (const f of trace.grid ? [0, 0.5, 1] : [0])
-                g.fillRect(0, Math.round((h - 1) * (1 - f)), w, 1)
+                g.fillRect(0, Math.round((h - 1) * (1 - f)), plotW, 1)
 
-            const right = w - 4
+            const right = plotW - 4
             const step = right / (trace.slots - 1)
 
             function drawSeries(series, color, fillAlpha, lineW, withDot) {
@@ -100,15 +103,22 @@ Item {
 
     PlainText {
         visible: trace.showScale && trace.grid
-        anchors { right: parent.right; top: parent.top; topMargin: 4 }
+        anchors { right: parent.right; top: parent.top; topMargin: -2 }
         text: "100%"
         color: theme.muted
         font.pixelSize: 10
     }
     PlainText {
         visible: trace.showScale && trace.grid
-        anchors { right: parent.right; verticalCenter: parent.verticalCenter; verticalCenterOffset: -8 }
+        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
         text: "50%"
+        color: theme.muted
+        font.pixelSize: 10
+    }
+    PlainText {
+        visible: trace.showScale && trace.grid
+        anchors { right: parent.right; bottom: parent.bottom; bottomMargin: -2 }
+        text: "0%"
         color: theme.muted
         font.pixelSize: 10
     }
