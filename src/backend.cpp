@@ -6,8 +6,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QProcess>
 #include <QVariantMap>
+#include <algorithm>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -172,6 +172,7 @@ void Backend::sample() {
     // The headline judges the last few seconds, not one reading, so a brief
     // spike in load or heat doesn't flash a warning.
     push(m_cpuHistory, cpuPercent);
+    push(m_memHistory, memory.usedFraction() * 100.0);
     push(m_heatHistory, celsius);
     reading.cpu = recent(m_cpuHistory);
     reading.memory = memory;
@@ -203,6 +204,7 @@ void Backend::sample() {
                                 : battery.status == "Charging" ? QString("charging")
                                                                : QString("plugged in");
     const double usedGb = double(memory.totalKb - qMin(memory.availableKb, memory.totalKb)) / 1048576.0;
+    m_memNow = QString("%1 / %2 GB").arg(usedGb, 0, 'f', 1).arg(memory.totalKb / 1048576.0, 0, 'f', 0);
     m_meters = {
         meter("battery", battery.present ? battery.percent / 100.0 : 1.0, batteryWord,
               battery.present ? QString::number(battery.percent) : QString(), battery.present ? "%" : "",
@@ -217,78 +219,42 @@ void Backend::sample() {
               celsius >= 75),
     };
 
-    m_previousProcs = m_procs;
-    m_procs = apps::readProcesses(m_procs);
-    const QList<apps::Window> windows = apps::parseClients(hyprland::request("j/clients"));
-    m_usages = apps::rank(m_previousProcs, m_procs, m_ticksElapsed, m_pageSize, windows, 3);
-    if (m_showHeavy)
-        publishHeavy(windows);
-    m_apps.clear();
-    for (const apps::Usage &usage : m_usages)
-        m_apps.append(QVariantMap{
-            {"name", usage.name},
-            {"level", usage.cpu / 100.0},
-            {"detail",
-             QString("%1% · %2").arg(qRound(usage.cpu)).arg(vitals::bytesText(double(usage.memoryBytes)))},
-            {"canQuit", !usage.windows.isEmpty() && !usage.essential},
-            {"canEnd", !usage.essential},
-            {"windows", usage.windows},
-            {"targets", targetsOf(usage.pids, usage.starts)}});
+    // On Storage, skip process scanning and Hyprland IPC so disk management
+    // stays completely quiet; resume immediately when returning to Overview/Details.
+    const bool needProcesses = m_activePage != "storage" && !(m_detailed && m_paused);
+    if (needProcesses) {
+        m_previousProcs = m_procs;
+        m_procs = apps::readProcesses(m_procs);
+        m_windows = apps::parseClients(hyprland::request("j/clients"));
+        m_usages = apps::rank(m_previousProcs, m_procs, m_ticksElapsed, m_pageSize, m_windows, 3);
+        if (m_showHeavy)
+            publishHeavy(m_windows);
+        m_apps.clear();
+        for (const apps::Usage &usage : m_usages)
+            m_apps.append(QVariantMap{{"name", usage.name},
+                                      {"level", usage.cpu / 100.0},
+                                      {"detail", QString("%1% · %2")
+                                                     .arg(qRound(usage.cpu))
+                                                     .arg(vitals::bytesText(double(usage.memoryBytes)))},
+                                      {"canQuit", !usage.windows.isEmpty() && !usage.essential},
+                                      {"canEnd", !usage.essential},
+                                      {"windows", usage.windows},
+                                      {"targets", targetsOf(usage.pids, usage.starts)}});
+    }
 
     // The details page costs a little more to read, so it is only read while
-    // it is showing.
-    if (m_detailed)
+    // it is showing (and not paused).
+    if (m_detailed && !m_paused)
         publishDetails(stat, cpuPercent, memory, reading, celsius, uptime, nowMs);
 
     m_controls.refresh();
     // The reads that start a process (do not disturb, night light, volume,
     // network name) come every fifth tick; a change made in Keel refreshes
     // them at once anyway.
-    if (m_tick++ % 5 == 0) {
+    if (m_tick++ % 5 == 0)
         m_controls.refreshSlow();
-        checkFailedServices();
-    }
-    emit sampled();
-}
-
-QStringList Backend::parseFailedUnits(const QByteArray &output) {
-    QStringList units;
-    for (const QByteArray &line : output.split('\n')) {
-        const QByteArray trimmed = line.trimmed();
-        if (trimmed.isEmpty())
-            continue;
-        QString unit = QString::fromUtf8(trimmed.split(' ').first());
-        if (unit.endsWith(QLatin1String(".service")))
-            unit.chop(8);
-        if (!unit.isEmpty() && !units.contains(unit))
-            units.append(unit);
-    }
-    return units;
-}
-
-void Backend::checkFailedServices() {
-    if (m_failedQueryPending)
-        return;
-    m_failedQueryPending = true;
-    auto *process = new QProcess(this);
-    auto done = [this, process](bool ok) {
-        m_failedQueryPending = false;
-        if (ok) {
-            const QStringList units = parseFailedUnits(process->readAllStandardOutput());
-            if (units != m_failedServices) {
-                m_failedServices = units;
-                emit sampled();
-            }
-        }
-        process->deleteLater();
-    };
-    connect(process, &QProcess::finished, this, [done](int code) { done(code == 0); });
-    connect(process, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            done(false);
-    });
-    process->start("sh", {"-c", "systemctl --failed --no-legend --plain 2>/dev/null; "
-                                "systemctl --user --failed --no-legend --plain 2>/dev/null; true"});
+    if (!(m_detailed && m_paused))
+        emit sampled();
 }
 
 void Backend::publishHeavy(const QList<apps::Window> &windows) {
@@ -367,15 +333,52 @@ void Backend::publishDetails(const QByteArray &stat, double cpuPercent, const vi
 
 void Backend::publishProcesses() {
     m_processRows.clear();
+    if (m_groupProcesses) {
+        QList<apps::Usage> groups =
+            apps::rank(m_previousProcs, m_procs, m_ticksElapsed, m_pageSize, m_windows, 500);
+        const QString needle = m_filter.trimmed();
+        if (!needle.isEmpty()) {
+            groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                        [&](const apps::Usage &u) {
+                                            return !u.name.contains(needle, Qt::CaseInsensitive);
+                                        }),
+                         groups.end());
+        }
+        if (m_sortByMemory) {
+            std::sort(groups.begin(), groups.end(), [](const apps::Usage &a, const apps::Usage &b) {
+                return a.memoryBytes > b.memoryBytes;
+            });
+        }
+        const int keep = qMin(m_filter.isEmpty() ? 40 : 500, int(groups.size()));
+        for (int i = 0; i < keep; ++i) {
+            const apps::Usage &usage = groups[i];
+            const int leadPid = usage.pids.isEmpty() ? 0 : usage.pids.first();
+            const QString countText =
+                usage.pids.size() > 1 ? QString("%1 procs").arg(usage.pids.size()) : QString::number(leadPid);
+            m_processRows.append(QVariantMap{{"pid", leadPid},
+                                             {"badge", countText},
+                                             {"name", usage.name},
+                                             {"cpu", QString("%1%").arg(usage.cpu, 0, 'f', 1)},
+                                             {"memory", vitals::bytesText(double(usage.memoryBytes))},
+                                             {"essential", usage.essential},
+                                             {"canQuit", !usage.windows.isEmpty() && !usage.essential},
+                                             {"windows", usage.windows},
+                                             {"targets", targetsOf(usage.pids, usage.starts)}});
+        }
+        return;
+    }
     // Searching shows every match; otherwise the forty busiest are plenty.
     for (const apps::ProcessUsage &process :
          apps::topProcesses(m_previousProcs, m_procs, m_ticksElapsed, m_pageSize, m_sortByMemory,
                             m_filter.isEmpty() ? 40 : 500, m_filter))
         m_processRows.append(QVariantMap{{"pid", process.pid},
+                                         {"badge", QString::number(process.pid)},
                                          {"name", process.name},
                                          {"cpu", QString("%1%").arg(process.cpu, 0, 'f', 1)},
                                          {"memory", vitals::bytesText(double(process.memoryBytes))},
                                          {"essential", process.essential},
+                                         {"canQuit", false},
+                                         {"windows", QStringList{}},
                                          {"targets", targetsOf({process.pid}, {process.start})}});
 }
 
@@ -412,10 +415,42 @@ void Backend::setDetailed(bool detailed) {
                        uptime, nowMs);
     } else {
         m_filter.clear();
+        m_paused = false;
         emit detailsSampled();
     }
     emit viewChanged();
 }
+
+void Backend::setActivePage(const QString &page) {
+    if (page == m_activePage)
+        return;
+    const bool wasStorage = m_activePage == "storage";
+    m_activePage = page;
+    setDetailed(page == "details");
+    if (wasStorage && page != "storage")
+        sample();
+    emit viewChanged();
+}
+
+void Backend::setPaused(bool paused) {
+    if (paused == m_paused)
+        return;
+    m_paused = paused;
+    emit viewChanged();
+    if (!m_paused && m_detailed)
+        sample();
+}
+
+void Backend::setGroupProcesses(bool grouped) {
+    if (grouped == m_groupProcesses)
+        return;
+    m_groupProcesses = grouped;
+    publishProcesses();
+    emit viewChanged();
+    emit detailsSampled();
+}
+
+QString Backend::processCommand(int pid) const { return apps::readCommandLine(pid); }
 
 void Backend::setShowHeavy(bool show) {
     if (show == m_showHeavy)
@@ -481,6 +516,19 @@ QVariantList Backend::scaled(const QList<double> &history, double top) {
     for (double value : history)
         values.append(top > 0 ? qBound(0.0, value / top, 1.0) : 0.0);
     return values;
+}
+
+QString Backend::cpuNow() const {
+    return m_cpuHistory.isEmpty() ? QString("—") : QString("%1%").arg(qRound(m_cpuHistory.last()));
+}
+
+QString Backend::downNow() const {
+    return !m_haveNetSample || m_downHistory.isEmpty() ? QString("—")
+                                                       : vitals::rateText(m_downHistory.last());
+}
+
+QString Backend::upNow() const {
+    return !m_haveNetSample || m_upHistory.isEmpty() ? QString("—") : vitals::rateText(m_upHistory.last());
 }
 
 QString Backend::downPeak() const { return vitals::rateText(peak(m_downHistory)); }

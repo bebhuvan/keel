@@ -197,3 +197,22 @@ Now, after Braun instruments, Swiss print and Apple's own apps:
 Rejected along the way: a standard dashboard of metric cards and sparklines (generic), and three
 concept designs (prose with clickable words, a waterline with depth soundings, a seismograph strip)
 that were clever before they were clear.
+
+## 22. v0.2: Lighter at startup, quieter in the background, more capable on Details and Storage
+
+- **Faster and lighter by removing work, not just tuning it.** Details, Storage, and the shortcuts
+  overlay now lazy-load via `Loader` (shortcuts unload completely when closed), hidden `Trace`
+  canvases skip repaints, `/proc/<pid>/stat` parses with zero heap allocations, `/sys/class/rfkill`
+  paths are cached, Storage skips process/Hyprland polling while open, and the parallel disk scan
+  batches atomic file counters per directory.
+- **Attention banner removed.** Polling `systemctl --failed` spawned three subprocesses every 10 s
+  only to nag permanently on Overview about background timers. Removing it makes Overview calmer
+  and cuts background forks.
+- **Details upgraded without bloat.** Full-width `136 px` Processor trace with scale and a compact
+  per-core strip beneath, paired `92 px` Memory and combined Network (Down + Up) traces, a bordered
+  Find box, `Space` to pause sampling, `G` to toggle grouped apps vs. individual PIDs, and an
+  on-demand single-line command readout for the selected PID.
+- **Config-driven Reclaim actions (`~/.config/keel/actions.json`) + reversible Trash.** Instead of
+  hardcoding personal cleanup paths into Keel, Storage reads optional user-defined reclaim actions
+  (argv arrays, never `sh -c`) that dry-run asynchronously and confirm before applying. Folder rows
+  offer reversible Move to Trash, and the Trash hog card offers confirmed Empty Trash.

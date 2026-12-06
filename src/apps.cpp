@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -21,20 +22,57 @@
 
 namespace apps {
 
-bool parseStat(const QByteArray &stat, Process &process) {
-    const int open = stat.indexOf('('), close = stat.lastIndexOf(')');
-    if (open < 0 || close < open)
+bool parseStat(const char *data, qsizetype length, Process &process) {
+    if (!data || length <= 0)
         return false;
-    // After ')' come fields 3 onward: state(3) ... utime(14) stime(15) ...
-    // starttime(22) vsize(23) rss(24).
-    const QList<QByteArray> fields = stat.mid(close + 2).simplified().split(' ');
-    if (fields.size() < 22)
+    const char *open = static_cast<const char *>(memchr(data, '(', size_t(length)));
+    if (!open)
         return false;
-    process.comm = QString::fromUtf8(stat.mid(open + 1, close - open - 1));
-    process.ticks = fields[11].toULongLong() + fields[12].toULongLong();
-    process.start = fields[19].toULongLong();
-    process.rssPages = fields[21].toULongLong();
+    const char *close = static_cast<const char *>(memrchr(data, ')', size_t(length)));
+    if (!close || close < open)
+        return false;
+    // After ')' come fields 3 onward: state(3) ... utime(14)=idx 11,
+    // stime(15)=idx 12 ... starttime(22)=idx 19, vsize(23)=idx 20, rss(24)=idx 21.
+    const char *p = close + 1;
+    const char *end = data + length;
+    quint64 utime = 0, stime = 0, start = 0, rss = 0;
+    int field = 0;
+    while (p < end && field <= 21) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+            ++p;
+        if (p >= end)
+            break;
+        const char *tokStart = p;
+        while (p < end && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+            ++p;
+        if (field == 11 || field == 12 || field == 19 || field == 21) {
+            quint64 val = 0;
+            for (const char *c = tokStart; c < p; ++c) {
+                if (*c >= '0' && *c <= '9')
+                    val = val * 10 + quint64(*c - '0');
+            }
+            if (field == 11)
+                utime = val;
+            else if (field == 12)
+                stime = val;
+            else if (field == 19)
+                start = val;
+            else if (field == 21)
+                rss = val;
+        }
+        ++field;
+    }
+    if (field < 22)
+        return false;
+    process.comm = QString::fromUtf8(open + 1, int(close - open - 1));
+    process.ticks = utime + stime;
+    process.start = start;
+    process.rssPages = rss;
     return true;
+}
+
+bool parseStat(const QByteArray &stat, Process &process) {
+    return parseStat(stat.constData(), stat.size(), process);
 }
 
 QList<Window> parseClients(const QByteArray &json) {
@@ -271,7 +309,7 @@ QHash<int, Process> readProcesses(const QHash<int, Process> &known) {
         const ssize_t size = read(fd, buffer, sizeof buffer - 1);
         close(fd);
         Process process;
-        if (size <= 0 || !parseStat(QByteArray(buffer, int(size)), process))
+        if (size <= 0 || !parseStat(buffer, qsizetype(size), process))
             continue;
         if (previous != known.constEnd() && previous->start == process.start) {
             process.program = previous->program;
@@ -294,6 +332,33 @@ QHash<int, Process> readProcesses(const QHash<int, Process> &known) {
     }
     closedir(proc);
     return processes;
+}
+
+QString readCommandLine(int pid) {
+    if (pid <= 0)
+        return {};
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return {};
+    char buffer[512];
+    const ssize_t n = read(fd, buffer, sizeof buffer);
+    close(fd);
+    if (n <= 0)
+        return {};
+    QByteArray out;
+    out.reserve(int(n));
+    for (ssize_t i = 0; i < n; ++i) {
+        const char c = buffer[i];
+        if (c == '\0') {
+            if (!out.isEmpty() && out.back() != ' ')
+                out.append(' ');
+        } else if (c >= 0x20 || c == '\t') {
+            out.append(c);
+        }
+    }
+    return QString::fromUtf8(out.trimmed());
 }
 
 } // namespace apps

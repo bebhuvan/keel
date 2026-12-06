@@ -26,14 +26,21 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList processes READ processes NOTIFY detailsSampled)
     Q_PROPERTY(bool sortByMemory READ sortByMemory WRITE setSortByMemory NOTIFY viewChanged)
     Q_PROPERTY(bool detailed READ detailed WRITE setDetailed NOTIFY viewChanged)
+    Q_PROPERTY(QString activePage READ activePage WRITE setActivePage NOTIFY viewChanged)
+    Q_PROPERTY(bool paused READ paused WRITE setPaused NOTIFY viewChanged)
+    Q_PROPERTY(bool groupProcesses READ groupProcesses WRITE setGroupProcesses NOTIFY viewChanged)
     Q_PROPERTY(bool showHeavy READ showHeavy WRITE setShowHeavy NOTIFY viewChanged)
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY viewChanged)
     Q_PROPERTY(QVariantList cpuHistory READ cpuHistory NOTIFY sampled)
+    Q_PROPERTY(QVariantList memHistory READ memHistory NOTIFY sampled)
     Q_PROPERTY(QVariantList downHistory READ downHistory NOTIFY sampled)
     Q_PROPERTY(QVariantList upHistory READ upHistory NOTIFY sampled)
+    Q_PROPERTY(QString cpuNow READ cpuNow NOTIFY sampled)
+    Q_PROPERTY(QString memNow READ memNow NOTIFY sampled)
+    Q_PROPERTY(QString downNow READ downNow NOTIFY sampled)
+    Q_PROPERTY(QString upNow READ upNow NOTIFY sampled)
     Q_PROPERTY(QString downPeak READ downPeak NOTIFY sampled)
     Q_PROPERTY(QString upPeak READ upPeak NOTIFY sampled)
-    Q_PROPERTY(QStringList failedServices READ failedServices NOTIFY sampled)
     Q_PROPERTY(Controls *controls READ controls CONSTANT)
 
   public:
@@ -53,21 +60,30 @@ class Backend : public QObject {
     void setSortByMemory(bool byMemory);
     bool detailed() const { return m_detailed; }
     void setDetailed(bool detailed);
+    QString activePage() const { return m_activePage; }
+    void setActivePage(const QString &page);
+    bool paused() const { return m_paused; }
+    void setPaused(bool paused);
+    bool groupProcesses() const { return m_groupProcesses; }
+    void setGroupProcesses(bool grouped);
     bool showHeavy() const { return m_showHeavy; }
     void setShowHeavy(bool show);
     QString filter() const { return m_filter; }
     void setFilter(const QString &filter);
     // The last two minutes, oldest first, each value 0..1 of its own peak.
     QVariantList cpuHistory() const { return scaled(m_cpuHistory, 100); }
+    QVariantList memHistory() const { return scaled(m_memHistory, 100); }
     QVariantList downHistory() const { return scaled(m_downHistory, peak(m_downHistory)); }
     QVariantList upHistory() const { return scaled(m_upHistory, peak(m_upHistory)); }
+    QString cpuNow() const;
+    QString memNow() const { return m_memNow; }
+    QString downNow() const;
+    QString upNow() const;
     QString downPeak() const;
     QString upPeak() const;
-    QStringList failedServices() const { return m_failedServices; }
     Controls *controls() { return &m_controls; }
 
-    // Unit names from `systemctl --failed --no-legend --plain`.
-    static QStringList parseFailedUnits(const QByteArray &output);
+    Q_INVOKABLE QString processCommand(int pid) const;
 
     // Closes windows gracefully, as their close buttons would, so apps can
     // ask to save. Takes the addresses the window showed, not a list
@@ -87,7 +103,6 @@ class Backend : public QObject {
   private:
     void sample();
     void findSensors();
-    void checkFailedServices();
     void publishHeavy(const QList<apps::Window> &windows);
     void publishDetails(const QByteArray &stat, double cpuPercent, const vitals::Memory &memory,
                         const vitals::Reading &reading, double celsius, double uptime, qint64 nowMs);
@@ -122,12 +137,15 @@ class Backend : public QObject {
     QVariantList m_heavy;
     QVariantList m_meters, m_apps, m_cores, m_sections, m_processRows;
     QList<apps::Usage> m_usages;
+    QList<apps::Window> m_windows;
     bool m_sortByMemory = false;
     bool m_detailed = false;
+    QString m_activePage = "overview";
+    bool m_paused = false;
+    bool m_groupProcesses = false;
     bool m_showHeavy = false;
     bool m_kernelUpdated = false;
-    bool m_failedQueryPending = false;
-    QStringList m_failedServices;
     QString m_filter;
-    QList<double> m_cpuHistory, m_heatHistory, m_downHistory, m_upHistory;
+    QString m_memNow;
+    QList<double> m_cpuHistory, m_memHistory, m_heatHistory, m_downHistory, m_upHistory;
 };

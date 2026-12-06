@@ -114,11 +114,16 @@ class Controls : public QObject {
     void runDisplayStep(const QString &target, bool fromMirror);
     void checkDisplaySettled();
     void update(const QString &id, bool on);
+    void discoverRfkill();
+    bool cachedRadioOn(const QStringList &paths) const;
     void applyLevel(const QString &id);
     void fail(const QString &message);
 
     QString m_stateDirectory;
     QString m_backlightDirectory;
+    QStringList m_wlanRfkill;
+    QStringList m_btRfkill;
+    bool m_rfkillScanned = false;
     QHash<QString, bool> m_states;
     QSet<QString> m_pending;
     QHash<QString, QProcess *> m_queries;

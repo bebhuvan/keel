@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -92,10 +93,13 @@ class Storage : public QObject {
     Q_PROPERTY(QVariantList grown READ grown NOTIFY changed)
     Q_PROPERTY(QString grownSince READ grownSince NOTIFY changed)
     Q_PROPERTY(QVariantList stale READ stale NOTIFY changed)
+    Q_PROPERTY(QVariantList actions READ actions NOTIFY changed)
+    Q_PROPERTY(QString actionMessage READ actionMessage NOTIFY changed)
 
   public:
     // The paths are parameters so tests can use temp directories.
-    explicit Storage(const QString &home = {}, const QString &cacheFile = {}, QObject *parent = nullptr);
+    explicit Storage(const QString &home = {}, const QString &cacheFile = {}, const QString &actionsFile = {},
+                     QObject *parent = nullptr);
     ~Storage() override;
 
     bool scanning() const { return m_worker != nullptr; }
@@ -114,8 +118,14 @@ class Storage : public QObject {
     QVariantList grown() const;
     QString grownSince() const;
     QVariantList stale() const;
+    QVariantList actions() const;
+    QString actionMessage() const { return m_actionMessage; }
     // From /proc/mounts: whether the mount holding `path` compresses.
     static bool mountCompresses(const QByteArray &mounts, const QString &path);
+    // Parses reclaimable bytes from a custom action's dry-run output: either
+    // JSON containing `reclaimable_bytes` / `reclaimed_bytes`, or a plain
+    // non-negative integer. Returns -1 when unparseable.
+    static qint64 parseReclaimableBytes(const QByteArray &output);
 
     // Loads the saved result, or scans when there is none. Called when the
     // storage page first opens, so Keel pays nothing until then.
@@ -127,6 +137,10 @@ class Storage : public QObject {
     Q_INVOKABLE void revealSpot(int index);
     Q_INVOKABLE void revealGrown(int index);
     Q_INVOKABLE void revealStale(int index);
+    Q_INVOKABLE bool trashEntry(int index);
+    Q_INVOKABLE bool emptyTrash();
+    Q_INVOKABLE void refreshActions();
+    Q_INVOKABLE void runAction(int index);
 
   signals:
     void changed();
@@ -138,14 +152,30 @@ class Storage : public QObject {
     // Opens a folder under the home folder; anything else is refused.
     void revealInside(const QString &relative) const;
     void buildSpots();
+    void loadActions();
+    void checkAction(int index);
     void save() const;
     QString pathOf(const QStringList &trail) const;
     const storage::Node *current() const;
 
+    struct CustomAction {
+        QString label;
+        QString note;
+        QString cwd;
+        QStringList checkCmd;
+        QStringList runCmd;
+        qint64 bytes = -1;
+        QString status = "idle"; // "idle", "checking", "ready", "running", "error"
+        QString error;
+        QProcess *process = nullptr;
+    };
+
     QString m_home;
     QString m_cacheFile;
+    QString m_actionsFile;
     storage::Node m_root;
     bool m_loaded = false;
+    bool m_actionsLoaded = false;
     QStringList m_trail;    // folder names from the home folder down
     qint64 m_scannedAt = 0; // ms since epoch
     bool m_compressed = false;
@@ -154,7 +184,10 @@ class Storage : public QObject {
     QList<storage::StaleFile> m_stale;
     qint64 m_packageCacheBytes = -1;
     QVariantList m_spots;
+    QList<CustomAction> m_actions;
+    QString m_actionMessage;
     std::unique_ptr<std::thread> m_worker;
     std::shared_ptr<storage::Progress> m_progress;
     QTimer m_tick;
+    QTimer m_messageClear;
 };

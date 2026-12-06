@@ -1,5 +1,5 @@
 pkgname=keel
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A calm command center for an Omarchy laptop: stats in plain words, switches, apps and disk space'
 url='https://github.com/bebhuvan/keel'

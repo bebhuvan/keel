@@ -18,13 +18,15 @@ It has three pages; **Tab** moves between them.
   screens (both, monitor only), battery care (stop charging at 80%), the batteries of
   connected Bluetooth devices, and the three busiest apps with quit or end. Press `v` to see
   instead which apps have used the most processor time since they opened: the battery hogs.
-- **Details.** Processor history and each core, memory and swap, disk space and activity, network
-  speed and history, battery health and cycles, temperatures and fan, and every process: sort by
-  CPU or memory, press `/` to find one by name, `x` to end it (it asks, and offers force).
-- **Storage.** Disk used and free, the usual space hogs (trash, app caches, downloads, the package
-  cache), what grew since the last scan, big files untouched for six months, and the biggest
-  folders in your home folder (Enter goes into one, Backspace comes back out). Keel shows where
-  the space went; deciding what to delete stays with you, in your file manager (`o` opens it).
+- **Details.** Full-width processor history with scale and per-core strip, paired memory and
+  combined network (down + up) traces, battery health/cycles, temperatures and fan, and every
+  process or grouped app (`G`): sort by CPU or memory, press `/` to find one by name or PID,
+  `Space` to pause updates, and `x` to end (it asks, and offers force).
+- **Storage.** Disk used and free, optional custom reclaim actions (`~/.config/keel/actions.json`),
+  the usual space hogs (with confirmed Empty Trash), what grew since the last scan, big files
+  untouched for six months, and the biggest folders in your home folder (`Enter` goes in,
+  `Backspace` comes out, `o` opens in your file manager, `Delete` moves to Trash with
+  confirmation).
 
 Programs your desktop runs on (uwsm, Hyprland, PipeWire, the Omarchy shell and the like) are marked
 "system" and can't be ended from Keel, even by force.
@@ -47,9 +49,11 @@ It runs only while its window is open; press Esc and it's gone.
 | `m` | mute (overview) · sort by memory (details) |
 | `u` | mute or unmute microphone (overview) |
 | `c` | sort processes by CPU |
+| `g` | toggle grouped apps / all PIDs (details) |
+| `Space` | pause or resume live updates (details) |
 | `/` | find a process |
 | `↑` `↓` / `j` `k` | pick a process or folder |
-| `x` / `Delete` | end the picked process |
+| `x` / `Delete` | end the picked process (details) · move to Trash (storage) |
 | `Enter` / `Backspace` | into a folder / back out (storage) |
 | `o` | switch audio output (overview) · open the picked folder in the file manager (storage) |
 | `r` | rescan the disk |

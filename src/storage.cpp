@@ -15,6 +15,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <dirent.h>
 #include <fcntl.h>
@@ -88,7 +89,7 @@ struct Shared {
         if (mountsIn.isEmpty())
             return false;
         const auto it = mountsIn.constFind(where);
-        return it != mountsIn.constEnd() && it->contains(QByteArray(name));
+        return it != mountsIn.constEnd() && it->contains(QByteArray::fromRawData(name, int(strlen(name))));
     }
 
     std::mutex lock;
@@ -128,6 +129,7 @@ void walkInline(int fd, int depth, const QString &where, Node &node, Shared &sha
     }
     const int handle = dirfd(dir);
     node.detailed = depth < shared.keepDepth;
+    quint64 localFiles = 0;
     while (const dirent *entry = readdir(dir)) {
         if (shared.progress->cancel.load(std::memory_order_relaxed))
             break;
@@ -152,12 +154,14 @@ void walkInline(int fd, int depth, const QString &where, Node &node, Shared &sha
             if (node.detailed && sub.bytes >= shared.keepMin)
                 node.children.append(std::move(sub));
         } else {
-            shared.progress->files.fetch_add(1, std::memory_order_relaxed);
+            ++localFiles;
             shared.maybeStale(info, size, where, entry->d_name);
             if (node.detailed && size >= shared.keepMin)
                 node.children.append({QString::fromLocal8Bit(entry->d_name), size, false, true, {}});
         }
     }
+    if (localFiles)
+        shared.progress->files.fetch_add(localFiles, std::memory_order_relaxed);
     closedir(dir);
     sortLargestFirst(node.children);
 }
@@ -172,6 +176,7 @@ void runTask(Folder &folder, int fd, Shared &shared) {
     }
     const int handle = dirfd(dir);
     const bool keep = folder.depth < shared.keepDepth;
+    quint64 localFiles = 0;
     while (const dirent *entry = readdir(dir)) {
         if (shared.progress->cancel.load(std::memory_order_relaxed))
             break;
@@ -183,7 +188,7 @@ void runTask(Folder &folder, int fd, Shared &shared) {
         const quint64 size = quint64(info.st_blocks) * 512;
         folder.own += size;
         if (!S_ISDIR(info.st_mode)) {
-            shared.progress->files.fetch_add(1, std::memory_order_relaxed);
+            ++localFiles;
             shared.maybeStale(info, size, folder.path, entry->d_name);
             if (keep && size >= shared.keepMin)
                 folder.kept.append({QString::fromLocal8Bit(entry->d_name), size, false, true, {}});
@@ -221,6 +226,8 @@ void runTask(Folder &folder, int fd, Shared &shared) {
                 folder.kept.append(std::move(sub));
         }
     }
+    if (localFiles)
+        shared.progress->files.fetch_add(localFiles, std::memory_order_relaxed);
     closedir(dir);
 }
 
@@ -444,20 +451,36 @@ QString ago(qint64 ms) {
 
 } // namespace
 
-Storage::Storage(const QString &home, const QString &cacheFile, QObject *parent)
+Storage::Storage(const QString &home, const QString &cacheFile, const QString &actionsFile, QObject *parent)
     : QObject(parent), m_home(home.isEmpty() ? QDir::homePath() : home),
       m_cacheFile(cacheFile.isEmpty()
                       ? QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) +
                             "/keel/storage.json"
-                      : cacheFile) {
+                      : cacheFile),
+      m_actionsFile(actionsFile.isEmpty()
+                        ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
+                              "/keel/actions.json"
+                        : actionsFile) {
     QFile mounts("/proc/mounts");
     if (mounts.open(QIODevice::ReadOnly))
         m_compressed = mountCompresses(mounts.readAll(), m_home);
     m_tick.setInterval(250);
     connect(&m_tick, &QTimer::timeout, this, &Storage::changed);
+    m_messageClear.setSingleShot(true);
+    m_messageClear.setInterval(6000);
+    connect(&m_messageClear, &QTimer::timeout, this, [this] {
+        m_actionMessage.clear();
+        emit changed();
+    });
 }
 
 Storage::~Storage() {
+    for (CustomAction &action : m_actions) {
+        if (action.process && action.process->state() != QProcess::NotRunning) {
+            action.process->kill();
+            action.process->waitForFinished(100);
+        }
+    }
     if (m_progress) {
         std::lock_guard guard(m_progress->aliveLock);
         m_progress->alive = false;
@@ -555,6 +578,11 @@ QVariantList Storage::entries() const {
 }
 
 void Storage::open() {
+    if (!m_actionsLoaded) {
+        m_actionsLoaded = true;
+        loadActions();
+        refreshActions();
+    }
     if (m_loaded || scanning())
         return;
     QFile file(m_cacheFile);
@@ -821,4 +849,264 @@ void Storage::revealSpot(int index) {
                             "/var/cache/pacman/pkg"};
     if (known.contains(path))
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+bool Storage::trashEntry(int index) {
+    storage::Node *node = const_cast<storage::Node *>(current());
+    if (!node || index < 0 || index >= node->children.size())
+        return false;
+    const storage::Node child = node->children[index];
+    if (child.name.isEmpty() || child.name == "." || child.name == ".." || child.name.contains('/'))
+        return false;
+    const QString canonicalHome = QFileInfo(m_home).canonicalFilePath();
+    const QString parentDir = QFileInfo(pathOf(m_trail)).canonicalFilePath();
+    if (canonicalHome.isEmpty() || parentDir.isEmpty() ||
+        (parentDir != canonicalHome && !parentDir.startsWith(canonicalHome + "/")))
+        return false;
+    const QString targetPath = parentDir + "/" + child.name;
+    if (!QFileInfo::exists(targetPath) && !QFileInfo(targetPath).isSymLink())
+        return false;
+    if (!QFile::moveToTrash(targetPath)) {
+        m_actionMessage = "Couldn't move " + child.name + " to Trash.";
+        m_messageClear.start();
+        emit changed();
+        return false;
+    }
+    const quint64 removed = child.bytes;
+    node->children.removeAt(index);
+    // Update sizes up the cached tree so the page reflects the change at once.
+    storage::Node *ancestor = &m_root;
+    ancestor->bytes -= qMin(ancestor->bytes, removed);
+    for (const QString &part : m_trail) {
+        auto it = std::find_if(ancestor->children.begin(), ancestor->children.end(),
+                               [&](const storage::Node &c) { return c.name == part; });
+        if (it == ancestor->children.end())
+            break;
+        ancestor = &*it;
+        ancestor->bytes -= qMin(ancestor->bytes, removed);
+    }
+    m_actionMessage = "Moved " + child.name + " to Trash.";
+    m_messageClear.start();
+    save();
+    emit changed();
+    return true;
+}
+
+bool Storage::emptyTrash() {
+    const QString canonicalHome = QFileInfo(m_home).canonicalFilePath();
+    const QString trashPath = m_home + "/.local/share/Trash";
+    const QFileInfo trashInfo(trashPath);
+    if (canonicalHome.isEmpty() || !trashInfo.isDir() || trashInfo.isSymLink())
+        return false;
+    const QString resolvedTrash = trashInfo.canonicalFilePath();
+    if (resolvedTrash != canonicalHome + "/.local/share/Trash")
+        return false;
+    for (const char *sub : {"files", "info"}) {
+        const QString subPath = resolvedTrash + "/" + sub;
+        QFileInfo subInfo(subPath);
+        if (!subInfo.isDir() || subInfo.isSymLink())
+            continue;
+        QDir dir(subPath);
+        for (const QFileInfo &entry :
+             dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+            if (entry.isDir() && !entry.isSymLink())
+                QDir(entry.filePath()).removeRecursively();
+            else
+                QFile::remove(entry.filePath());
+        }
+    }
+    for (QVariant &spotVar : m_spots) {
+        QVariantMap spot = spotVar.toMap();
+        if (spot.value("path").toString() == trashPath) {
+            spot.insert("size", "0 B");
+            spotVar = spot;
+        }
+    }
+    m_actionMessage = "Trash emptied.";
+    m_messageClear.start();
+    save();
+    emit changed();
+    return true;
+}
+
+qint64 Storage::parseReclaimableBytes(const QByteArray &output) {
+    const QByteArray trimmed = output.trimmed();
+    if (trimmed.isEmpty())
+        return -1;
+    bool ok = false;
+    const qint64 plain = trimmed.toLongLong(&ok);
+    if (ok && plain >= 0)
+        return plain;
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
+    if (err.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        if (obj.contains("reclaimable_bytes"))
+            return qMax<qint64>(0, qint64(obj.value("reclaimable_bytes").toDouble(-1)));
+        if (obj.contains("reclaimed_bytes"))
+            return qMax<qint64>(0, qint64(obj.value("reclaimed_bytes").toDouble(-1)));
+        if (obj.contains("bytes"))
+            return qMax<qint64>(0, qint64(obj.value("bytes").toDouble(-1)));
+    }
+    return -1;
+}
+
+void Storage::loadActions() {
+    m_actions.clear();
+    QFile file(m_actionsFile);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isArray())
+        return;
+    auto toArgs = [](const QJsonArray &arr) {
+        QStringList out;
+        for (const QJsonValue &v : arr)
+            if (v.isString())
+                out.append(v.toString());
+        return out;
+    };
+    for (const QJsonValue &val : doc.array()) {
+        const QJsonObject obj = val.toObject();
+        CustomAction action;
+        action.label = obj.value("label").toString().trimmed();
+        action.note = obj.value("note").toString().trimmed();
+        action.cwd = obj.value("cwd").toString().trimmed();
+        if (action.cwd.startsWith("~/"))
+            action.cwd = m_home + action.cwd.mid(1);
+        action.checkCmd = toArgs(obj.value("check").toArray());
+        action.runCmd = toArgs(obj.value("run").toArray());
+        if (action.label.isEmpty() || action.runCmd.isEmpty())
+            continue;
+        if (!action.cwd.isEmpty() && !QFileInfo(action.cwd).isDir())
+            continue;
+        m_actions.append(action);
+    }
+}
+
+void Storage::refreshActions() {
+    for (int i = 0; i < m_actions.size(); ++i)
+        checkAction(i);
+    emit changed();
+}
+
+void Storage::checkAction(int index) {
+    if (index < 0 || index >= m_actions.size())
+        return;
+    CustomAction &action = m_actions[index];
+    if (action.checkCmd.isEmpty() || action.status == "running" || action.status == "checking")
+        return;
+    action.status = "checking";
+    action.error.clear();
+    auto *proc = new QProcess(this);
+    action.process = proc;
+    if (!action.cwd.isEmpty())
+        proc->setWorkingDirectory(action.cwd);
+    connect(proc, &QProcess::finished, this, [this, index, proc](int code) {
+        if (index < m_actions.size() && m_actions[index].process == proc) {
+            m_actions[index].process = nullptr;
+            if (code == 0) {
+                const qint64 bytes = parseReclaimableBytes(proc->readAllStandardOutput());
+                m_actions[index].bytes = bytes;
+                m_actions[index].status = bytes >= 0 ? "ready" : "error";
+                if (bytes < 0)
+                    m_actions[index].error = "Unexpected output";
+            } else {
+                m_actions[index].status = "error";
+                m_actions[index].error = "Check failed";
+            }
+            emit changed();
+        }
+        proc->deleteLater();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, index, proc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart && index < m_actions.size() && m_actions[index].process == proc) {
+            m_actions[index].process = nullptr;
+            m_actions[index].status = "error";
+            m_actions[index].error = "Command not found";
+            emit changed();
+            proc->deleteLater();
+        }
+    });
+    proc->start(action.checkCmd.first(), action.checkCmd.mid(1));
+}
+
+void Storage::runAction(int index) {
+    if (index < 0 || index >= m_actions.size())
+        return;
+    CustomAction &action = m_actions[index];
+    if (action.runCmd.isEmpty() || action.status == "running")
+        return;
+    if (action.process && action.process->state() != QProcess::NotRunning) {
+        action.process->kill();
+        action.process->waitForFinished(100);
+    }
+    action.status = "running";
+    action.error.clear();
+    emit changed();
+
+    auto *proc = new QProcess(this);
+    action.process = proc;
+    if (!action.cwd.isEmpty())
+        proc->setWorkingDirectory(action.cwd);
+    connect(proc, &QProcess::finished, this, [this, index, proc](int code) {
+        if (index < m_actions.size() && m_actions[index].process == proc) {
+            m_actions[index].process = nullptr;
+            if (code == 0) {
+                const qint64 freed = parseReclaimableBytes(proc->readAllStandardOutput());
+                const qint64 shown = freed >= 0 ? freed : qMax<qint64>(0, m_actions[index].bytes);
+                m_actions[index].bytes = 0;
+                m_actions[index].status = "ready";
+                m_actionMessage =
+                    m_actions[index].label + ": reclaimed " + vitals::bytesText(double(shown)) + ".";
+                m_messageClear.start();
+                checkAction(index);
+            } else {
+                m_actions[index].status = "error";
+                m_actions[index].error = "Reclaim failed";
+                m_actionMessage = m_actions[index].label + " failed.";
+                m_messageClear.start();
+            }
+            emit changed();
+        }
+        proc->deleteLater();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, index, proc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart && index < m_actions.size() && m_actions[index].process == proc) {
+            m_actions[index].process = nullptr;
+            m_actions[index].status = "error";
+            m_actions[index].error = "Command not found";
+            emit changed();
+            proc->deleteLater();
+        }
+    });
+    proc->start(action.runCmd.first(), action.runCmd.mid(1));
+}
+
+QVariantList Storage::actions() const {
+    QVariantList list;
+    for (const CustomAction &action : m_actions) {
+        QString sizeText;
+        if (action.status == "checking")
+            sizeText = "Checking…";
+        else if (action.status == "running")
+            sizeText = "Reclaiming…";
+        else if (action.status == "error")
+            sizeText = action.error;
+        else if (action.bytes == 0)
+            sizeText = "Clean";
+        else if (action.bytes > 0)
+            sizeText = vitals::bytesText(double(action.bytes));
+        else
+            sizeText = "Ready";
+        const bool canRun = action.status != "running" && action.status != "checking" &&
+                            (action.checkCmd.isEmpty() || action.bytes > 0);
+        list.append(QVariantMap{{"label", action.label},
+                                {"note", action.note},
+                                {"size", sizeText},
+                                {"bytes", double(qMax<qint64>(0, action.bytes))},
+                                {"status", action.status},
+                                {"canRun", canRun}});
+    }
+    return list;
 }

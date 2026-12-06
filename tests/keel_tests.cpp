@@ -655,6 +655,41 @@ class KeelTests : public QObject {
         }
     }
 
+    void reclaimableBytesAreParsedFromJsonOrNumbers() {
+        QCOMPARE(Storage::parseReclaimableBytes(R"({"reclaimable_bytes": 17742265575})"),
+                 qint64(17742265575));
+        QCOMPARE(Storage::parseReclaimableBytes(R"({"reclaimed_bytes": 4096})"), qint64(4096));
+        QCOMPARE(Storage::parseReclaimableBytes("123456\n"), qint64(123456));
+        QCOMPARE(Storage::parseReclaimableBytes("not json"), qint64(-1));
+        QCOMPARE(Storage::parseReclaimableBytes(""), qint64(-1));
+    }
+
+    void emptyTrashClearsRealTrashAndRefusesSymlink() {
+        QTemporaryDir home, cache, target;
+        QDir(home.path()).mkpath(".local/share/Trash/files");
+        QDir(home.path()).mkpath(".local/share/Trash/info");
+        writeBytes(home.path() + "/.local/share/Trash/files/old.bin", 4096);
+        writeBytes(home.path() + "/.local/share/Trash/info/old.bin.trashinfo", 64);
+
+        Storage s(home.path(), cache.path() + "/s.json", cache.path() + "/actions.json");
+        QVERIFY(s.emptyTrash());
+        QVERIFY(!QFileInfo::exists(home.path() + "/.local/share/Trash/files/old.bin"));
+        QVERIFY(!QFileInfo::exists(home.path() + "/.local/share/Trash/info/old.bin.trashinfo"));
+
+        // A symlinked Trash must be refused so nothing outside Trash is deleted.
+        QDir(home.path() + "/.local/share/Trash").removeRecursively();
+        writeBytes(target.path() + "/keep.bin", 128);
+        QVERIFY(QFile::link(target.path(), home.path() + "/.local/share/Trash"));
+        QVERIFY(!s.emptyTrash());
+        QVERIFY(QFileInfo::exists(target.path() + "/keep.bin"));
+    }
+
+    void readCommandLineReadsCurrentProcess() {
+        const QString cmd = apps::readCommandLine(int(QCoreApplication::applicationPid()));
+        QVERIFY(!cmd.isEmpty());
+        QVERIFY(apps::readCommandLine(-1).isEmpty());
+    }
+
   private:
     static void writeBytes(const QString &path, int size) {
         QFile file(path);

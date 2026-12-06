@@ -26,16 +26,6 @@ QByteArray readFile(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray();
 }
 
-// A radio counts as on when no rfkill switch of that type blocks it. Reading
-// sysfs is free, where asking bluetoothctl or nmcli takes a process each.
-bool radioOn(const QByteArray &type) {
-    for (const QFileInfo &entry : QDir("/sys/class/rfkill").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
-        if (readFile(entry.filePath() + "/type") == type && readFile(entry.filePath() + "/soft") == "0" &&
-            readFile(entry.filePath() + "/hard") == "0")
-            return true;
-    return false;
-}
-
 QString displayGuardPath() {
     const QString path = QDir::homePath() + "/.local/bin/omarchy-display-guard";
     const QFileInfo info(path);
@@ -305,9 +295,34 @@ void Controls::query(const QString &name, const QString &program, const QStringL
     process->start(program, arguments);
 }
 
+// A radio counts as on when no rfkill switch of that type blocks it. Reading
+// sysfs is free, where asking bluetoothctl or nmcli takes a process each.
+void Controls::discoverRfkill() {
+    m_wlanRfkill.clear();
+    m_btRfkill.clear();
+    for (const QFileInfo &entry :
+         QDir("/sys/class/rfkill").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QByteArray type = readFile(entry.filePath() + "/type");
+        if (type == "wlan")
+            m_wlanRfkill.append(entry.filePath());
+        else if (type == "bluetooth")
+            m_btRfkill.append(entry.filePath());
+    }
+    m_rfkillScanned = true;
+}
+
+bool Controls::cachedRadioOn(const QStringList &paths) const {
+    for (const QString &path : paths)
+        if (readFile(path + "/soft") == "0" && readFile(path + "/hard") == "0")
+            return true;
+    return false;
+}
+
 void Controls::refresh() {
-    update("wifi", radioOn("wlan"));
-    update("bluetooth", radioOn("bluetooth"));
+    if (!m_rfkillScanned)
+        discoverRfkill();
+    update("wifi", cachedRadioOn(m_wlanRfkill));
+    update("bluetooth", cachedRadioOn(m_btRfkill));
     update("awake", QFileInfo::exists(m_stateDirectory + "/stay-awake"));
     // When only the laptop panel is active, reading sysfs is free; with an
     // external monitor attached, refreshSlow() reads the focused display via

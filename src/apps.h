@@ -40,6 +40,7 @@ struct Usage {
 // Fills comm, ticks (utime + stime), start time and resident pages from
 // /proc/<pid>/stat. The name sits in parentheses and may itself contain
 // spaces and parentheses, so fields are counted from the last ')'.
+bool parseStat(const char *data, qsizetype length, Process &process);
 bool parseStat(const QByteArray &stat, Process &process);
 
 QList<Window> parseClients(const QByteArray &json);
@@ -79,6 +80,10 @@ QString groupKey(const Process &process);
 QList<ProcessUsage> topProcesses(const QHash<int, Process> &before, const QHash<int, Process> &now,
                                  quint64 totalTicksElapsed, quint64 pageSize, bool byMemory, int limit,
                                  const QString &filter = {});
+
+// Reads /proc/<pid>/cmdline on demand for a single selected process, returning
+// a clean single-line string (empty if gone or unreadable).
+QString readCommandLine(int pid);
 
 // Every process of the user's own, except Keel itself. Processes already in
 // `known` keep their program path, so a steady machine costs one small read
